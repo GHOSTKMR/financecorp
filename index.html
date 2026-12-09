@@ -108,6 +108,7 @@
   #ohlc{margin-left:auto;color:#d1d4dc;font-variant-numeric:tabular-nums;font-size:12px}
   #c1{height:440px}
   .grid{grid-template-columns:minmax(0,1fr)}
+  .share-chart-wrap{height:360px;display:flex;align-items:center;justify-content:center;}
   @media(max-width:700px){header{padding:14px;gap:10px;flex-wrap:wrap}main{padding:10px}.panel{padding:12px}
   .meta-bar{grid-template-columns:1fr}.kpis{grid-template-columns:1fr 1fr;gap:8px}.kpi{padding:10px}.kpi b{font-size:17px}
   .ctl label,.export-bar .btn,.bar .btn{flex:1 1 140px;justify-content:center}#c1{height:320px}#ohlc{margin-left:0;width:100%}
@@ -190,6 +191,15 @@
     <div class="kpi"><small>Avg / Guest</small><b id="k5">0</b></div>
   </div>
 
+  <!-- Payment & Discount Share Graph (new) -->
+  <section class="panel">
+    <h2>Payment &amp; Discount Share</h2>
+    <div class="share-chart-wrap">
+      <canvas id="shareChart" style="max-height:360px"></canvas>
+    </div>
+    <small style="color:var(--text-muted)">Shows share of each payment method (Cash, Card, Keeta, Talabat, etc.) and total discounts across the selected range.</small>
+  </section>
+
   <div class="grid">
     <div class="panel span trade"><h2 id="tt">Trend</h2>
       <div class="tbar" id="tbar"><button type="button" data-t="candle" class="on">Candles</button><button type="button" data-t="area">Area</button><button type="button" data-t="line">Line</button><span id="ohlc"></span></div>
@@ -268,7 +278,6 @@ function thumb(c){
   t.getContext('2d').drawImage(c,0,0,t.width,t.height);
   return t.toDataURL('image/jpeg',.7);
 }
-/* Plain rescaling reads these receipt scans far better than dewarping. Several passes are merged. */
 function unsharp(v,x){
   const b=document.createElement('canvas');b.width=v.width;b.height=v.height;
   const y=b.getContext('2d',{willReadFrequently:true});y.filter='blur(4px)';y.drawImage(v,0,0);
@@ -356,7 +365,6 @@ const key=s=>s.toLowerCase().replace(/[^a-z]/g,'');
 function dist(a,b){let p=[...Array(b.length+1).keys()];for(let i=1;i<=a.length;i++){const c=[i];for(let j=1;j<=b.length;j++)c[j]=Math.min(p[j]+1,c[j-1]+1,p[j-1]+(a[i-1]===b[j-1]?0:1));p=c}return p[b.length]}
 function fuzzy(name,list){
   const words=name.split(/\s+/).filter(Boolean);let best=null,bd=9;
-  // try every tail of the name so leading scan noise is ignored
   for(let i=0;i<words.length;i++){const k=key(words.slice(i).join(''));
     for(const l of list){const t=key(l),d=dist(k,t);if(d<=(t.length>6?2:t.length>3?1:0)&&d<bd){bd=d;best=l}}}
   return best;
@@ -366,14 +374,14 @@ const digits=s=>s.replace(/[Oo]/g,'0').replace(/[Il]/g,'1').replace(/A/g,'4').re
 function parseRow(l){
   const m=l.match(/^(.*?)[QO0]\s?AR\s*(.*)$/i);
   let left=m?m[1]:l,amt=null;
-  if(m){ // accepts 1,234.50 / 1.234.50 and a last digit cut off by the scan edge (.0 .7 .2 .5)
+  if(m){
     const a=m[2].replace(/\s/g,'').match(/^(\d{1,3}(?:[,.]\d{3})+|\d+)(?:[.,](\d{1,2}))?/);
     if(a){const c=a[2]||'00';amt=+(a[1].replace(/[,.]/g,'')+'.'+(c.length===2?c:({'7':'75','2':'25','5':'50'}[c]||'00')))}
   }
   left=left.replace(/[^A-Za-z0-9. ]/g,' ').replace(/(^|\s)\.+(?=\s|$)/g,' ').trim();
   let qty=0;const q=left.match(/(?:^|\s)[A-HJ-NP-Z]?([0-9OIlAB]{1,5})$/);
   if(q&&/\d|^[Oo]$/.test(q[1])){qty=+digits(q[1])||0;left=left.slice(0,q.index).trim()}
-  if(amt!==null&&!/aver/i.test(left)&&Math.round(amt*100)%100<10)amt=Math.floor(amt); // scan-edge noise: .04 .08 → .00
+  if(amt!==null&&!/aver/i.test(left)&&Math.round(amt*100)%100<10)amt=Math.floor(amt);
   return{name:left,qty,amt};
 }
 function parse(lines,src){
@@ -401,7 +409,7 @@ function parse(lines,src){
 const rows=(r,s)=>(r.sec[s]||[]).filter(x=>!isTot(x.name));
 const total=(r,s,f='amt')=>R(rows(r,s).reduce((a,x)=>a+x[f],0));
 const target=(r,s)=>G(r,{'Order Types':'gross sales','Discounts Summary':'total discounts'}[s]||'net sales').amt;
-function check(r){ // reports problems only; never overwrites a printed value
+function check(r){
   r.warn=[];const g=G(r,'gross sales').amt,d=G(r,'total discounts').amt,n=G(r,'net sales').amt;
   if(!r.date)r.warn.push('no date');if(!g)r.warn.push('no gross sales');if(!n)r.warn.push('no net sales');
   if(Math.abs(g-d-n)>.005)r.warn.push('Gross − Discounts ≠ Net');
@@ -413,21 +421,19 @@ function check(r){ // reports problems only; never overwrites a printed value
   if(total(r,'Order Types','qty')!==q)r.warn.push('Order type quantities ≠ order count');
   if(q&&Math.abs(R(n/q)-G(r,'average per order').amt)>.011)r.warn.push('Average per order mismatch');
 }
-function merge(list){ // best reading of each section across OCR passes
+function merge(list){
   const out={date:(list.find(r=>r.date)||{}).date||'',sec:{},gen:{}};
   const pick=(s,score)=>list.map(r=>r.sec[s]||[]).sort((a,b)=>score(b)-score(a))[0];
   const gs=a=>{const t={sec:{General:a},gen:{}};a.forEach(x=>t.gen[x.name.toLowerCase()]=x);
     const g=G(t,'gross sales'),n=G(t,'net sales');
     return a.length+(Math.abs(g.amt-G(t,'total discounts').amt-n.amt)<.005?50:0)+(g.qty===G(t,'guest count').qty?20:0)};
   out.sec.General=pick('General',gs);out.sec.General.forEach(x=>out.gen[x.name.toLowerCase()]=x);
-  // use a Net/Gross value that was actually read in some pass AND balances
   const all=k=>list.map(r=>r.gen[k]).filter(Boolean);
   search:for(const g of all('gross sales'))for(const n of all('net sales'))for(const d of all('total discounts'))
     if(g.amt&&Math.abs(g.amt-d.amt-n.amt)<.005){for(const x of [g,d,n]){const k=x.name.toLowerCase(),i=out.sec.General.findIndex(y=>y.name===x.name);out.gen[k]=x;i<0?out.sec.General.push(x):out.sec.General[i]=x}break search}
   const gc=G(out,'guest count').qty,gr=out.gen['gross sales'];
   if(gr&&gc&&gr.qty!==gc&&total({sec:merged(list,'Order Types')},'Order Types','qty')===gc)gr.qty=gc;
   for(const s of Object.values(SECN).slice(1)){
-    // row by row: if a section does not balance, try the other passes' reading of each row
     const alt={};list.forEach(r=>(r.sec[s]||[]).forEach(x=>(alt[x.name]=alt[x.name]||[]).push(x)));
     if(s==='Net Payments by Type')(out.sec.Payments||[]).filter(x=>x.name==='Cash'||x.name==='Card').forEach(x=>(alt[x.name]=alt[x.name]||[]).push({...x,qty:0}));
     const a=pick(s,a=>{const t={sec:{[s]:a}};return a.length+(Math.abs(total(t,s)-target(out,s))<.005?50:0)
@@ -440,7 +446,7 @@ function merge(list){ // best reading of each section across OCR passes
   vote(out,list);
   return out;
 }
-function vote(out,list){ // every field takes the value most passes agree on, if the totals stay balanced
+function vote(out,list){
   const gap=s=>{if(s==='General'){const v=n=>(out.sec.General.find(y=>y.name===n)||{amt:0}).amt;return Math.abs(v('Gross Sales')-v('Total Discounts')-v('Net Sales'))}
     return s==='Order Charges'?0:Math.abs(total(out,s)-target(out,s))};
   for(const s in out.sec)for(let i=0;i<out.sec[s].length;i++){
@@ -556,6 +562,126 @@ const tbl=(id,head,rows,tot)=>{
   (tot?'<tr class="tot">'+tot.map(c=>`<td>${c}</td>`).join('')+'</tr>':'')+'</tbody>';
 };
 
+/* ---------- Payment & Discount Share Chart ---------- */
+const SHARE_PALETTE = [
+  '#3b82f6','#10b981','#f59e0b','#ef4444','#8b5cf6',
+  '#06b6d4','#ec4899','#84cc16','#f97316','#14b8a6',
+  '#a855f7','#eab308','#64748b','#0ea5e9'
+];
+
+let shareChartInst = null;
+
+function buildShareData(fr) {
+  const paymentMap = {};
+  let totalDiscounts = 0;
+
+  fr.forEach(r => {
+    // Payments section
+    (r.sec.Payments || []).forEach(x => {
+      if (isTot(x.name)) return;
+      const n = x.name.trim();
+      if (!n) return;
+      paymentMap[n] = (paymentMap[n] || 0) + (x.amt || 0);
+    });
+    // Discounts total
+    totalDiscounts += G(r, 'total discounts').amt || 0;
+  });
+
+  const labels = [];
+  const values = [];
+
+  // Sort payments descending, skip zero
+  Object.entries(paymentMap)
+    .filter(([, v]) => v > 0)
+    .sort((a, b) => b[1] - a[1])
+    .forEach(([name, val]) => {
+      labels.push(name);
+      values.push(R(val));
+    });
+
+  if (totalDiscounts > 0) {
+    labels.push('Total Discounts');
+    values.push(R(totalDiscounts));
+  }
+
+  return { labels, values };
+}
+
+function renderShareChart(fr) {
+  const { labels, values } = buildShareData(fr);
+  const canvas = $('shareChart');
+
+  if (shareChartInst) {
+    shareChartInst.destroy();
+    shareChartInst = null;
+  }
+
+  if (!labels.length) {
+    const ctx = canvas.getContext('2d');
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = '#787b86';
+    ctx.font = '14px Inter, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('No payment or discount data available', canvas.width / 2, canvas.height / 2);
+    return;
+  }
+
+  shareChartInst = new Chart(canvas, {
+    type: 'doughnut',
+    data: {
+      labels,
+      datasets: [{
+        data: values,
+        backgroundColor: labels.map((_, i) => SHARE_PALETTE[i % SHARE_PALETTE.length]),
+        borderColor: '#18181b',
+        borderWidth: 2,
+        hoverOffset: 8,
+      }]
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      animation: { duration: 400 },
+      plugins: {
+        legend: {
+          position: 'right',
+          labels: {
+            color: '#f8fafc',
+            padding: 12,
+            usePointStyle: true,
+            pointStyle: 'circle',
+            font: { size: 12, family: 'Inter, sans-serif' }
+          }
+        },
+        tooltip: {
+          backgroundColor: '#27272a',
+          titleColor: '#f8fafc',
+          bodyColor: '#e4e4e7',
+          borderColor: '#3f3f46',
+          borderWidth: 1,
+          padding: 10,
+          callbacks: {
+            label: (ctx) => {
+              const v = ctx.parsed;
+              const total = ctx.dataset.data.reduce((a, b) => a + b, 0);
+              const pct = total ? (v / total * 100).toFixed(1) : 0;
+              return ` ${ctx.label}: ${fmt(v)} QAR (${pct}%)`;
+            }
+          }
+        },
+        title: {
+          display: true,
+          text: 'Share of Payments & Discounts',
+          color: '#94a3b8',
+          font: { size: 13, weight: '600', family: 'Inter, sans-serif' },
+          padding: { bottom: 10 }
+        }
+      },
+      cutout: '55%',
+    }
+  });
+}
+
 const WBG={id:'wbg',beforeDraw(c){const x=c.ctx;x.save();x.globalCompositeOperation='destination-over';x.fillStyle='#18181b';x.fillRect(0,0,c.width,c.height);x.restore()}};
 function mk(id,cfg){
   if(S.ch[id])S.ch[id].destroy();
@@ -627,6 +753,7 @@ function render(skipEdit){
   $('k0').textContent=fr.length;$('k1').textContent=fmt(g);$('k2').textContent=fmt(d);$('k3').textContent=fmt(n);$('k4').textContent=gu.toLocaleString();$('k5').textContent=fmt(avg);
   $('tt').textContent={day:'Daily',week:'Weekly',month:'Monthly',mtd:'Month-to-date (cumulative)'}[mode]+' trend';
   tradeChart(fr,P,mode);
+  renderShareChart(fr);
   tbl('tp',['Period','Days','Gross','Discounts','Net','Guests','Net / guest'],P.map(x=>[x.k,x.n,fmt(x.g),fmt(x.d),fmt(x.net),x.gu,fmt(x.gu?x.net/x.gu:0)]),mode==='mtd'?null:['Total',P.reduce((a,x)=>a+x.n,0),fmt(g),fmt(d),fmt(n),gu,fmt(avg)]);
   const sec=$('sec').value,b=breakdown(fr,sec,$('q').value.trim());
   $('bt').textContent=sec+($('q').value?` — “${$('q').value}”`:'');
@@ -698,7 +825,7 @@ const meta=fr=>[['Store',$('metaStore').value],['Manager',$('metaManager').value
 const totals=fr=>{const d=daily(fr),t=i=>R(d.reduce((a,x)=>a+x[i],0));return[['Days',d.length],['Orders',t(1)],['Gross sales',t(2)],['Discounts',t(3)],['Net sales',t(4)],['Avg order',t(1)?R(t(4)/t(1)):0]]};
 const flat=fr=>fr.flatMap(r=>Object.entries(r.sec).flatMap(([s,a])=>a.map(x=>({d:r.date,s,n:x.name,q:x.qty,a:x.amt,src:r.src}))));
 
-/* --- CSV Export (text only, so the graph is saved beside it as a PNG) --- */
+/* --- CSV Export --- */
 $('csv').onclick=()=>{
   const fr=sorted(),q=v=>/[",\n]/.test(v)?'"'+String(v).replace(/"/g,'""')+'"':v;
   const out=[...meta(fr),[],['SUMMARY'],...totals(fr),[],['DAILY'],DH,...daily(fr)];
@@ -706,6 +833,9 @@ $('csv').onclick=()=>{
   out.push([],['ALL LINE ITEMS'],['Date','Section','Name','Qty','Amount','Source'],...flat(fr).map(x=>[x.d,x.s,x.n,x.q,x.a,x.src]));
   save(new Blob(['\ufeff'+out.map(r=>r.map(q).join(',')).join('\r\n')],{type:'text/csv'}),fileBase()+'.csv');
   S.ch.c1.shot().toBlob(b=>save(b,fileBase()+'-graph.png'));
+  if (shareChartInst) {
+    shareChartInst.canvas.toBlob(b=>save(b,fileBase()+'-share.png'));
+  }
 };
 
 /* --- PDF Export --- */
@@ -717,7 +847,6 @@ $('pdf').onclick=()=>{try{
   
   const P=periods(fr,mode);let y;
   
-  // Header
   p.setFillColor(15,23,42);p.rect(0,0,W,48,'F');
   p.setTextColor(255);p.setFontSize(22);p.text('MASTER SALES REPORT',W/2,20,{align:'center'});
   p.setFontSize(10);p.setTextColor(148,163,184);
@@ -726,7 +855,6 @@ $('pdf').onclick=()=>{try{
   p.text(`Period: ${$('from').value||'start'} to ${$('to').value||'end'}  ·  View: ${mode.toUpperCase()}  ·  ${fr.length} daily report(s)`,W/2,35,{align:'center'});
   p.text(`Generated: ${new Date().toLocaleString()}`,W/2,42,{align:'center'});
   
-  // KPIs
   const g=fr.reduce((a,r)=>a+G(r,'gross sales').amt,0),d=fr.reduce((a,r)=>a+G(r,'total discounts').amt,0),n=fr.reduce((a,r)=>a+G(r,'net sales').amt,0),gu=fr.reduce((a,r)=>a+G(r,'guest count').qty,0);
   const avg=gu?n/gu:0;
   const K=[['Gross',fmt(g),[59,130,246]],['Discounts',fmt(d),[245,158,11]],['Net',fmt(n),[16,185,129]],['Guests',gu.toLocaleString(),[148,163,184]],['Net/guest',fmt(avg),[59,130,246]]],bw=(W-2*M-12)/5;
@@ -738,7 +866,6 @@ $('pdf').onclick=()=>{try{
     p.setTextColor(...k[2]);p.setFontSize(10.5);p.text(k[1],x+5,68);
   });
   
-  // Charts
   const img=(id,x,y,w)=>{
     const c=id==='c1'?S.ch.c1.shot():$(id),h=w*c.height/c.width;
     p.addImage(S.ch[id].toBase64Image(),'PNG',x,y,w,h);return h;
@@ -747,7 +874,20 @@ $('pdf').onclick=()=>{try{
   y+=7;p.setTextColor(59,130,246);p.setFontSize(11);p.text('Daily performance',M,y);
   y=tbl2(p,y+3,DH,daily(fr).map(r=>r.map((v,i)=>i>1?fmt(v):v)),[30,18,30,26,30,26,26],M);
   
-  // Page 2: Detailed Tables
+  // Share chart on page 1 if space (after daily performance)
+  if (shareChartInst) {
+    if (y > 200) { p.addPage(); y = 14; }
+    y += 5;
+    p.setTextColor(59,130,246);p.setFontSize(11);p.text('Payment & Discount Share',M,y);
+    const sc = shareChartInst.canvas;
+    const sw = W - 2*M;
+    const sh = sw * sc.height / sc.width;
+    try {
+      p.addImage(sc.toDataURL('image/png'), 'PNG', M, y+3, sw, sh);
+      y += 3 + sh + 5;
+    } catch(e) {}
+  }
+  
   p.addPage();y=14;
   const sec=t=>{if(y>260){p.addPage();y=14}p.setTextColor(59,130,246);p.setFontSize(11);p.text(t,M,y);y+=3};
   const T=(head,rows,w)=>{y=tbl2(p,y,head,rows,w,M)};
@@ -763,7 +903,6 @@ $('pdf').onclick=()=>{try{
   
   sec('All line items');T(['Date','Section','Name','Qty','Amount'],flat(fr).map(x=>[x.d,x.s,x.n,x.q,fmt(x.a)]),[24,40,60,24,38]);
   
-  // Footer with Branding on every page
   const pageCount = p.internal.getNumberOfPages();
   for(let i=1; i<=pageCount; i++) {
     p.setPage(i);

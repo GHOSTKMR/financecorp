@@ -7,7 +7,6 @@
 <script src="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js"></script>
 <style>
@@ -113,6 +112,13 @@
   .meta-bar{grid-template-columns:1fr}.kpis{grid-template-columns:1fr 1fr;gap:8px}.kpi{padding:10px}.kpi b{font-size:17px}
   .ctl label,.export-bar .btn,.bar .btn{flex:1 1 140px;justify-content:center}#c1{height:320px}#ohlc{margin-left:0;width:100%}
   #rvp>div{grid-template-columns:1fr!important}th,td{padding:8px}}
+  #list{display:grid;gap:8px;margin-top:16px;cursor:default;text-align:left}
+  .f{display:flex;gap:10px;align-items:center;background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:6px 10px}
+  .f input{flex:1;min-width:0}.f small{color:var(--text-muted)}
+  #c1{position:relative;height:560px}#c1 canvas{width:100%;height:100%;display:block;border-radius:8px}
+  #tip{position:absolute;top:8px;left:70px;pointer-events:none;color:#e5e7eb;font-size:12px}
+  .kpi{border-radius:12px}.panel{border-radius:14px}
+  @media(max-width:700px){#c1{height:420px}#tip{left:8px}}
 </style>
 </head>
 <body>
@@ -138,10 +144,12 @@
     <strong>Drop POS report PDFs or images here</strong>
     <p>or click to browse. Supports multiple files. Text PDFs are read instantly; scans use parallel OCR.</p>
     <input type="file" id="fi" multiple accept="application/pdf,.pdf,image/*" hidden>
+    <div id="list"></div>
   </div>
   <div class="bar">
     <button class="btn p" id="run" disabled>⚙️ Extract &amp; Analyze</button>
-    <button class="btn" id="clr">🗑 Clear Data</button>
+    <button class="btn" id="clr">🗑 Clear all saved data</button>
+    <button class="btn" id="more">➕ Add more files</button>
     <span id="fc" style="color:var(--text-muted); font-weight:500;"></span>
   </div>
   
@@ -187,6 +195,7 @@
     <div class="kpi g"><small>Gross Sales</small><b id="k1">0</b></div>
     <div class="kpi a"><small>Discounts</small><b id="k2">0</b></div>
     <div class="kpi g"><small>Net Sales</small><b id="k3">0</b></div>
+    <div class="kpi a"><small>Average daily sales</small><b id="k6">0</b></div>
     <div class="kpi"><small>Guests</small><b id="k4">0</b></div>
     <div class="kpi"><small>Avg / Guest</small><b id="k5">0</b></div>
   </div>
@@ -202,9 +211,8 @@
 
   <div class="grid">
     <div class="panel span trade"><h2 id="tt">Trend</h2>
-      <div class="tbar" id="tbar"><button type="button" data-t="candle" class="on">Candles</button><button type="button" data-t="area">Area</button><button type="button" data-t="line">Line</button><span id="ohlc"></span></div>
       <div id="c1"></div>
-      <small style="color:#787b86">Candle: open = previous period's net, close = this period's net (weekly and monthly use first, highest, lowest and last day). Bars = orders. White = 3-period average.</small></div>
+      <small style="color:#9ca3af">Top: net sales movement (teal up, red down). Bottom: net sales columns; the thin stem reaches gross sales. Dashed line: average.</small></div>
     </div>
 
   <section class="panel"><h2>Period Summary</h2><div class="tw"><table id="tp"></table></div></section>
@@ -223,7 +231,7 @@
 <script>
 'use strict';
 pdfjsLib.GlobalWorkerOptions.workerSrc='https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js';
-const S={files:[],reps:[],ch:{},th:{}},$=i=>document.getElementById(i);
+const S={batch:[],files:[],reps:[],ch:{},th:{}},$=i=>document.getElementById(i);
 const fmt=n=>Number(n||0).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const log=m=>{const el=$('log');el.style.display='block';el.textContent+=m+'\n';el.scrollTop=1e9};
@@ -231,18 +239,40 @@ const pad=n=>String(n).padStart(2,'0');
 const isImg=f=>/image/.test(f.type)||/\.(jpe?g|png|webp)$/i.test(f.name);
 
 /* ---------- Upload & Progress ---------- */
-$('drop').onclick=()=>$('fi').click();
+$('drop').onclick=e=>{if(!e.target.closest('#list'))$('fi').click()};
+$('more').onclick=()=>$('fi').click();
 $('drop').ondragover=e=>{e.preventDefault();$('drop').classList.add('d')};
 $('drop').ondragleave=()=>$('drop').classList.remove('d');
 $('drop').ondrop=e=>{e.preventDefault();$('drop').classList.remove('d');add([...e.dataTransfer.files])};
 $('fi').onchange=e=>{add([...e.target.files]);e.target.value=''};
-$('clr').onclick=()=>{if(confirm('Clear everything?'))location.reload()};
 function add(fs){
-  fs=fs.filter(f=>/pdf|image/.test(f.type)||/\.(pdf|jpe?g|png|webp)$/i.test(f.name));
-  S.files.push(...fs);
-  $('fc').textContent=S.files.length+' file(s) ready';
-  $('run').disabled=!S.files.length;
+  const ok=fs.filter(f=>/pdf|image/.test(f.type)||/\.(pdf|jpe?g|png|webp)$/i.test(f.name));
+  if(ok.length<fs.length)log('⚠ Only PDF and image files can be added.');
+  S.files.push(...ok.map(f=>({f,name:f.name})));drawList();
 }
+function drawList(){
+  $('list').innerHTML=S.files.map((x,i)=>`<div class="f">📄<input value="${esc(x.name)}" data-i="${i}" title="Edit name" aria-label="File name"><small>${(x.f.size/1024).toFixed(0)} KB</small><button type="button" class="x" data-r="${i}" title="Remove">×</button></div>`).join('');
+  $('fc').textContent=S.files.length+' file(s) ready';
+  $('run').disabled=busy||!S.files.length;
+}
+let busy=false;
+$('list').oninput=e=>{S.files[+e.target.dataset.i].name=e.target.value};
+$('list').onclick=e=>{const i=e.target.dataset.r;if(i!==undefined&&!busy){S.files.splice(+i,1);drawList()}};
+
+const DB=new Promise((ok,no)=>{try{const q=indexedDB.open('posSuite',1);q.onupgradeneeded=()=>q.result.createObjectStore('kv');q.onsuccess=()=>ok(q.result);q.onerror=()=>no(q.error)}catch(e){no(e)}});
+DB.catch(()=>{});
+const idb=async(mode,fn)=>{const db=await DB;return new Promise((ok,no)=>{const t=db.transaction('kv',mode),q=fn(t.objectStore('kv'));t.oncomplete=()=>ok(q.result);t.onerror=t.onabort=()=>no(t.error)})};
+let ready=false,clearing=false;
+function persist(){
+  if(!ready||clearing)return;
+  idb('readwrite',o=>o.put({reps:S.reps,store:$('metaStore').value,manager:$('metaManager').value},'data')).catch(()=>log('⚠ This browser could not save the data. Export it before closing.'));
+}
+$('clr').onclick=async()=>{
+  if(!confirm('Delete ALL saved reports? This cannot be undone.'))return;
+  clearing=true;
+  try{await idb('readwrite',o=>o.delete('data'))}catch(e){}
+  location.reload();
+};
 function setProgress(pct){
   $('meterFill').style.width=pct+'%';
   $('meterText').textContent=Math.round(pct)+'%';
@@ -288,12 +318,12 @@ function unsharp(v,x){
 async function ocrBest(c){
   const wk=await pool.get(),list=[];
   try{
-    for(const [k,sharp] of [[1],[.75],[.55],[.4],[.3],[.9],[.65],[.35],[.6,1],[.45,1]]){
+    for(const [k,sharp] of [[1],[.7],[.5],[.9,1],[.4],[.6,1]]){
       const v=document.createElement('canvas');v.width=Math.round(c.width*k);v.height=Math.round(c.height*k);
       const x=v.getContext('2d',{willReadFrequently:true});x.imageSmoothingQuality='high';x.drawImage(c,0,0,v.width,v.height);
       if(sharp)unsharp(v,x);
       const res=await wk.recognize(v),r=parse(res.data.text.split('\n'),'');
-      if(r){list.push(r);const m=merge(list);m.warn=[];check(m);if(!m.warn.length&&list.length>=5)break}
+      if(r){list.push(r);const m=merge(list);m.warn=[];check(m);if(!m.warn.length)break}
     }
   }finally{pool.put(wk)}
   return list.length?toLines(merge(list)):[];
@@ -319,11 +349,15 @@ async function extract(){
       done++;upd();log(`✓ ${src} [${d.mode}] ${d.lines.length} lines`);
     }));
   };
-  for(const f of S.files){
+  const used=new Set();
+  for(const x of S.files){
+    const f=x.f,base=(x.name.trim()||f.name).replace(/=/g,'-');let name=base,n=2;
+    while(used.has(name))name=`${base} (${n++})`;
+    used.add(name);x.src=name;
     try{
       if(isImg(f)){
-        addJob(f.name,async d=>{
-          const b=await createImageBitmap(f),k=Math.min(4,Math.sqrt(16e6/(b.width*b.height))),c=document.createElement('canvas');
+        addJob(name,async d=>{
+          const b=await createImageBitmap(f),k=Math.min(4,Math.sqrt(9e6/(b.width*b.height))),c=document.createElement('canvas');
           c.width=b.width*k;c.height=b.height*k;
           const cx=c.getContext('2d');cx.fillStyle='#fff';cx.fillRect(0,0,c.width,c.height);cx.drawImage(b,0,0,c.width,c.height);
           d.mode='OCR';S.th[d.src]=thumb(c);d.lines=await ocrBest(c);
@@ -331,12 +365,12 @@ async function extract(){
       }else{
         const pdf=await pdfjsLib.getDocument({data:await f.arrayBuffer()}).promise;
         for(let p=1;p<=pdf.numPages;p++){
-          addJob(pdf.numPages>1?`${f.name} p${p}`:f.name,async d=>{
+          addJob(pdf.numPages>1?`${name} p${p}`:name,async d=>{
             const pg=await pdf.getPage(p),tc=await pg.getTextContent();
             let lines=textLayerLines(tc.items);
             if(!lines.some(l=>/gross sales/i.test(l))){
               d.mode='OCR';
-              const v0=pg.getViewport({scale:1}),sc=Math.min(7,Math.sqrt(16e6/(v0.width*v0.height))),vp=pg.getViewport({scale:sc});
+              const v0=pg.getViewport({scale:1}),sc=Math.min(7,Math.sqrt(9e6/(v0.width*v0.height))),vp=pg.getViewport({scale:sc});
               const c=document.createElement('canvas');c.width=vp.width;c.height=vp.height;
               const cx=c.getContext('2d');cx.fillStyle='#fff';cx.fillRect(0,0,c.width,c.height);
               await pg.render({canvasContext:cx,viewport:vp}).promise;
@@ -466,7 +500,7 @@ function vote(out,list){
 function merged(list,s){const m={};list.forEach(r=>(r.sec[s]||[]).forEach(x=>{if(!m[x.name]||!m[x.name].qty)m[x.name]=x}));return{[s]:Object.values(m)}}
 const toLines=r=>['Business Date: '+r.date.replace(/-/g,'/'),...Object.entries(r.sec).flatMap(([s,a])=>[s,...a.map(x=>`${x.name} ${x.qty} QAR ${x.amt.toFixed(2)}`)])];
 
-function parseText(){
+function parseText(reparse){
   const blocks=[];let cur=null;
   for(const raw of $('textOut').value.split(/\r?\n/)){
     const m=raw.match(/^=====\s*(.+?)\s*(?:\[(\w+)\])?\s*=====$/);
@@ -487,7 +521,9 @@ function parseText(){
     const k=r.date;
     if(!best[k]||r.warn.length<best[k].warn.length)best[k]=r;
   });
-  S.reps=all.filter(r=>!r.date||best[r.date]===r);
+  const fresh=all.filter(r=>!r.date||best[r.date]===r),old=reparse?S.reps.filter(r=>!S.batch.includes(r)):S.reps;
+  S.reps=[...old.filter(o=>!fresh.some(r=>r.date?r.date===o.date:r.src===o.src)),...fresh].sort((a,b)=>a.date<b.date?-1:1);
+  S.batch=fresh;
   $('rvp').classList.add('hid');$('res').classList.remove('hid');
   const d=S.reps.map(r=>r.date).filter(Boolean).sort();
   if(d.length){$('from').value=d[0];$('to').value=d[d.length-1]}
@@ -496,7 +532,7 @@ function parseText(){
 
 /* ---------- Run ---------- */
 $('run').onclick=async()=>{
-  $('run').disabled=true;$('log').style.display='none';$('log').textContent='';setProgress(0);
+  busy=true;$('run').disabled=true;$('log').style.display='none';$('log').textContent='';setProgress(0);
   const t0=performance.now();
   log(`⚙️ Extracting with up to ${NW} parallel OCR worker(s)…`);
   try{
@@ -504,12 +540,13 @@ $('run').onclick=async()=>{
     $('textOut').value=text;$('txp').classList.remove('hid');
     log(`✅ Text extracted in ${((performance.now()-t0)/1000).toFixed(1)}s — parsing…`);
     parseText();
+    S.files=S.files.filter(x=>!S.batch.some(r=>r.src===x.src||r.src.startsWith(x.src+' p')));
     log(`✅ ${S.reps.length} report(s) ready in ${((performance.now()-t0)/1000).toFixed(1)}s.`);
     setProgress(100);
   }catch(e){log('❌ '+e.message);console.error(e)}
-  finally{await pool.end();$('run').disabled=!S.files.length}
+  finally{busy=false;drawList()}
 };
-$('rep').onclick=()=>{$('log').textContent='';parseText()};
+$('rep').onclick=()=>{$('log').textContent='';parseText(true)};
 $('cpy').onclick=()=>navigator.clipboard.writeText($('textOut').value).then(()=>log('📋 Copied.'));
 $('dl').onclick=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([$('textOut').value],{type:'text/plain'}));a.download='extracted-text.txt';a.click()};
 
@@ -556,6 +593,7 @@ function breakdown(fr,sec,q){
   if(q){const Q=q.toLowerCase();a=a.filter(x=>{const n=x.base.toLowerCase();return $('ex').value==='1'?n===Q:n.includes(Q)})}
   return{rows:a,tot};
 }
+const avgDay=fr=>{const n=new Set(fr.map(r=>r.date||r.src)).size;return n?fr.reduce((a,r)=>a+G(r,'net sales').amt,0)/n:0};
 const tbl=(id,head,rows,tot)=>{
   $(id).innerHTML='<thead><tr>'+head.map(h=>`<th>${h}</th>`).join('')+'</tr></thead><tbody>'+
   rows.map(r=>'<tr>'+r.map(c=>`<td>${c}</td>`).join('')+'</tr>').join('')+
@@ -698,67 +736,62 @@ function mk(id,cfg){
   S.ch[id]=new Chart($(id),cfg);
 }
 
-let TT='candle',lastArgs;
+let lastArgs;
 function tradeChart(fr,P,mode){
   lastArgs=[fr,P,mode];
-  if(S.ch.c1)S.ch.c1.destroy();
-  const L=LightweightCharts,el=$('c1');
-  const chart=L.createChart(el,{autoSize:true,
-    layout:{background:{color:'#131722'},textColor:'#787b86'},
-    grid:{vertLines:{color:'#1f2430'},horzLines:{color:'#1f2430'}},
-    crosshair:{mode:L.CrosshairMode.Normal},
-    rightPriceScale:{borderColor:'#2a2e39',scaleMargins:{top:.08,bottom:.25}},
-    timeScale:{borderColor:'#2a2e39'}});
-  const days={};fr.filter(r=>r.date).forEach(r=>(days[pk(r.date,mode==='mtd'?'day':mode)]||(days[pk(r.date,mode==='mtd'?'day':mode)]=[])).push(r));
+  const el=$('c1');el.innerHTML='<canvas></canvas><div id="tip"></div>';
+  const cv=el.firstChild,W=el.clientWidth||1000,H=el.clientHeight||560,k=2,x=cv.getContext('2d');
+  cv.width=W*k;cv.height=H*k;x.scale(k,k);
+  S.ch.c1={shot:()=>cv,toBase64Image:()=>cv.toDataURL('image/png'),destroy(){}};
+  x.fillStyle='#14151d';x.fillRect(0,0,W,H);x.font='11px sans-serif';
   let prev=null;
-  const data=P.filter(x=>x.k!=='No date').map(x=>{
-    const time=x.k.replace('Wk ','')+(x.k.length===7?'-01':'');
-    const v=(days[x.k]||[]).sort((a,b)=>a.date<b.date?-1:1).map(r=>G(r,'net sales').amt);
-    let o,hi,lo,c;
-    if(mode==='week'||mode==='month'){o=v[0];c=v[v.length-1];hi=Math.max(...v);lo=Math.min(...v)}
-    else{c=x.net;o=prev===null?c:prev;hi=Math.max(o,c);lo=Math.min(o,c)}
-    prev=c;
-    return{time,open:o,high:hi,low:lo,close:c,value:c,orders:x.gu};
+  const D=P.filter(p=>p.k!=='No date').map(p=>{
+    let o=prev??p.net,c=p.net,h=Math.max(o,c),l=Math.min(o,c);
+    if(mode==='week'||mode==='month'){const v=fr.filter(r=>r.date&&pk(r.date,mode)===p.k).sort((a,b)=>a.date<b.date?-1:1).map(r=>G(r,'net sales').amt);o=v[0];c=v[v.length-1];h=Math.max(...v);l=Math.min(...v)}
+    prev=p.net;return{...p,o,c,h,l};
   });
-  const up='#2962ff',down='#ef5350';
-  const main=TT==='candle'?chart.addCandlestickSeries({upColor:up,downColor:down,borderVisible:false,wickUpColor:up,wickDownColor:down})
-    :TT==='area'?chart.addAreaSeries({lineColor:'#2962ff',topColor:'rgba(41,98,255,.45)',bottomColor:'rgba(41,98,255,0)'})
-    :chart.addLineSeries({color:'#2962ff',lineWidth:2});
-  main.setData(data);
-  const vol=chart.addHistogramSeries({priceScaleId:'vol',priceLineVisible:false,lastValueVisible:false});
-  chart.priceScale('vol').applyOptions({scaleMargins:{top:.8,bottom:0}});
-  vol.setData(data.map(d=>({time:d.time,value:d.orders,color:d.close>=d.open?'rgba(41,98,255,.45)':'rgba(239,83,80,.45)'})));
-  chart.addLineSeries({color:'#d1d4dc',lineWidth:1,priceLineVisible:false,lastValueVisible:false,crosshairMarkerVisible:false})
-    .setData(data.slice(2).map((d,i)=>({time:d.time,value:(data[i].close+data[i+1].close+d.close)/3})));
-  const legend=d=>{
-    if(!d){$('ohlc').textContent='';return}
-    const ch=d.close-d.open,pct=d.open?ch/d.open*100:0;
-    $('ohlc').innerHTML=`${d.time} &nbsp;O ${fmt(d.open)} H ${fmt(d.high)} L ${fmt(d.low)} C ${fmt(d.close)} <b style="color:${ch<0?down:up}">${ch<0?'':'+'}${fmt(ch)} (${pct.toFixed(2)}%)</b> &nbsp;Orders ${d.orders}`;
-  };
-  legend(data[data.length-1]);
-  chart.subscribeCrosshairMove(p=>legend(data.find(d=>d.time===p.time)||data[data.length-1]));
-  chart.timeScale().fitContent();
-  S.ch.c1={destroy:()=>chart.remove(),shot:()=>chart.takeScreenshot(),toBase64Image:()=>chart.takeScreenshot().toDataURL('image/png')};
+  if(!D.length){x.fillStyle='#9ca3af';x.fillText('No dated reports in this range',20,30);return}
+  const L=62,Rt=62,w=W-L-Rt,step=w/Math.max(D.length,7),off=L+(w-step*D.length)/2,X=i=>off+step*(i+.5);
+  const split=H*.45,bot=H-26;
+  let lo=Math.min(...D.map(d=>d.l)),hi=Math.max(...D.map(d=>d.h));const gap=(hi-lo)*.1||hi*.1||1;lo-=gap;hi+=gap;
+  const max=Math.max(...D.map(d=>Math.max(d.g,d.net)))*1.1||1;
+  const Y=v=>16+(split-26)*(hi-v)/(hi-lo),B=v=>bot-(bot-split-8)*Math.max(v,0)/max;
+  const short=v=>v>=1000?(v/1000).toFixed(1)+'k':v.toFixed(0);
+  const line=(a,b,c,d,col,wd=1)=>{x.strokeStyle=col;x.lineWidth=wd;x.beginPath();x.moveTo(a,b);x.lineTo(c,d);x.stroke()};
+  for(let i=0;i<=8;i++){const y=16+(bot-16)*i/8;line(L,y,W-Rt,y,'#252733')}
+  x.fillStyle='#9ca3af';
+  for(let i=0;i<4;i++){const t=lo+(hi-lo)*i/3,b=max*i/3;x.fillText(short(t),W-Rt+8,Y(t)+4);x.fillText(short(b),10,B(b)+4)}
+  const cols=['#d9506a','#ff7a66','#ff9f55','#2dd4cf','#b565c9','#ff4d6d'],every=Math.ceil(D.length/(w/70));
+  D.forEach((d,i)=>{
+    const cx=X(i),bw=Math.max(2,Math.min(step*.82,60)),col=cols[i%cols.length],g=x.createLinearGradient(0,B(d.net),0,bot);
+    g.addColorStop(0,col);g.addColorStop(1,col+'55');
+    line(cx,B(d.g),cx,B(d.net),col,1.5);x.fillStyle=g;x.fillRect(cx-bw/2,B(d.net),bw,bot-B(d.net));
+    const c=d.c<d.o?'#ff4d57':'#22d3c5',cw=Math.max(2,Math.min(step*.4,14));
+    line(cx,Y(d.h),cx,Y(d.l),c,1.5);x.fillStyle=c;x.fillRect(cx-cw/2,Y(Math.max(d.o,d.c)),cw,Math.max(3,Math.abs(Y(d.o)-Y(d.c))));
+    if(i%every===0){x.fillStyle='#9ca3af';x.textAlign='center';x.fillText(d.k.replace('Wk ','').slice(mode==='month'?0:5),cx,H-9);x.textAlign='left'}
+  });
+  D.forEach((d,i)=>{if(i)line(X(i-1),Y(D[i-1].net),X(i),Y(d.net),'#f5c2a8')});
+  const avg=mode==='day'?avgDay(fr.filter(r=>r.date)):D.reduce((a,d)=>a+d.net,0)/D.length;
+  x.setLineDash([5,4]);line(L,B(avg),W-Rt,B(avg),'#ffd166',1.5);x.setLineDash([]);
+  x.fillStyle='#ffd166';x.fillText('Average '+fmt(avg),L+6,B(avg)-6);
+  cv.onmousemove=cv.onclick=e=>{const i=Math.floor((e.offsetX-off)/step),d=D[i];$('tip').textContent=d?`${d.k}  |  Net ${fmt(d.net)}  |  Gross ${fmt(d.g)}  |  Guests ${d.gu}`:''};
 }
-$('tbar').onclick=e=>{
-  const t=e.target.dataset.t;if(!t)return;TT=t;
-  [...$('tbar').querySelectorAll('button')].forEach(b=>b.classList.toggle('on',b.dataset.t===t));
-  tradeChart(...lastArgs);
-};
+let rt;addEventListener('resize',()=>{clearTimeout(rt);rt=setTimeout(()=>lastArgs&&tradeChart(...lastArgs),200)});
 
 function render(skipEdit){
   const fr=S.reps.filter(inRange),mode=$('mode').value,P=periods(fr,mode);
   const g=fr.reduce((a,r)=>a+G(r,'gross sales').amt,0),d=fr.reduce((a,r)=>a+G(r,'total discounts').amt,0),n=fr.reduce((a,r)=>a+G(r,'net sales').amt,0),gu=fr.reduce((a,r)=>a+G(r,'guest count').qty,0);
   const avg=gu?n/gu:0;
-  $('k0').textContent=fr.length;$('k1').textContent=fmt(g);$('k2').textContent=fmt(d);$('k3').textContent=fmt(n);$('k4').textContent=gu.toLocaleString();$('k5').textContent=fmt(avg);
+  $('k0').textContent=fr.length;$('k1').textContent=fmt(g);$('k2').textContent=fmt(d);$('k3').textContent=fmt(n);$('k4').textContent=gu.toLocaleString();$('k5').textContent=fmt(avg);$('k6').textContent=fmt(avgDay(fr));
   $('tt').textContent={day:'Daily',week:'Weekly',month:'Monthly',mtd:'Month-to-date (cumulative)'}[mode]+' trend';
   tradeChart(fr,P,mode);
   renderShareChart(fr);
-  tbl('tp',['Period','Days','Gross','Discounts','Net','Guests','Net / guest'],P.map(x=>[x.k,x.n,fmt(x.g),fmt(x.d),fmt(x.net),x.gu,fmt(x.gu?x.net/x.gu:0)]),mode==='mtd'?null:['Total',P.reduce((a,x)=>a+x.n,0),fmt(g),fmt(d),fmt(n),gu,fmt(avg)]);
+  tbl('tp',['Period','Days','Gross','Discounts','Net','Guests','Net / guest','Avg daily sales'],P.map(x=>[x.k,x.n,fmt(x.g),fmt(x.d),fmt(x.net),x.gu,fmt(x.gu?x.net/x.gu:0),fmt(x.net/x.n)]),mode==='mtd'?null:['Total',P.reduce((a,x)=>a+x.n,0),fmt(g),fmt(d),fmt(n),gu,fmt(avg),fmt(avgDay(fr))]);
   const sec=$('sec').value,b=breakdown(fr,sec,$('q').value.trim());
   $('bt').textContent=sec+($('q').value?` — “${$('q').value}”`:'');
   tbl('tb',['Name','Qty','Amount (QAR)','% of section'],b.rows.map(x=>[esc(x.name),x.qty.toLocaleString(),fmt(x.amt),b.tot?(x.amt/b.tot*100).toFixed(1)+'%':'']),sec==='All'?null:['Total',b.rows.reduce((a,x)=>a+x.qty,0).toLocaleString(),fmt(b.rows.reduce((a,x)=>a+x.amt,0)),'']);
   if(!skipEdit)editTable();
+  persist();
 }
 
 function editTable(){
@@ -822,7 +855,7 @@ const secRows=(fr,s)=>{const b=breakdown(fr,s,'');return b.rows.map(x=>[x.name,x
 function save(blob,name){const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000)}
 const fileBase=()=>`pos-report-${($('metaStore').value||'store').replace(/\W/g,'')}-${$('metaMonth').value||'all'}`;
 const meta=fr=>[['Store',$('metaStore').value],['Manager',$('metaManager').value],['From',fr[0]?.date||''],['To',fr[fr.length-1]?.date||''],['Generated',new Date().toLocaleString()]];
-const totals=fr=>{const d=daily(fr),t=i=>R(d.reduce((a,x)=>a+x[i],0));return[['Days',d.length],['Orders',t(1)],['Gross sales',t(2)],['Discounts',t(3)],['Net sales',t(4)],['Avg order',t(1)?R(t(4)/t(1)):0]]};
+const totals=fr=>{const d=daily(fr),t=i=>R(d.reduce((a,x)=>a+x[i],0));return[['Days',d.length],['Orders',t(1)],['Gross sales',t(2)],['Discounts',t(3)],['Net sales',t(4)],['Average daily sales',R(avgDay(fr))],['Avg order',t(1)?R(t(4)/t(1)):0]]};
 const flat=fr=>fr.flatMap(r=>Object.entries(r.sec).flatMap(([s,a])=>a.map(x=>({d:r.date,s,n:x.name,q:x.qty,a:x.amt,src:r.src}))));
 
 /* --- CSV Export --- */
@@ -857,7 +890,7 @@ $('pdf').onclick=()=>{try{
   
   const g=fr.reduce((a,r)=>a+G(r,'gross sales').amt,0),d=fr.reduce((a,r)=>a+G(r,'total discounts').amt,0),n=fr.reduce((a,r)=>a+G(r,'net sales').amt,0),gu=fr.reduce((a,r)=>a+G(r,'guest count').qty,0);
   const avg=gu?n/gu:0;
-  const K=[['Gross',fmt(g),[59,130,246]],['Discounts',fmt(d),[245,158,11]],['Net',fmt(n),[16,185,129]],['Guests',gu.toLocaleString(),[148,163,184]],['Net/guest',fmt(avg),[59,130,246]]],bw=(W-2*M-12)/5;
+  const K=[['Gross',fmt(g),[59,130,246]],['Discounts',fmt(d),[245,158,11]],['Net',fmt(n),[16,185,129]],['Guests',gu.toLocaleString(),[148,163,184]],['Net/guest',fmt(avg),[59,130,246]]],bw=(W-2*M-15)/6;K.push(['Avg daily',fmt(avgDay(fr)),[245,158,11]]);
   K.forEach((k,i)=>{
     const x=M+i*(bw+3);
     p.setFillColor(24,24,27);p.rect(x,54,bw,18,'F');
@@ -951,6 +984,19 @@ $('excel').onclick=async()=>{try{
   sheet('Validation',['Date','Source','Warnings'],fr.map(r=>[r.date,r.src,r.warn.join('; ')||'OK']));
   save(new Blob([await wb.xlsx.writeBuffer()]),fileBase()+'.xlsx');
 }catch(e){console.error(e);alert('Excel export failed: '+e.message)}};
+
+['metaStore','metaManager'].forEach(i=>$(i).oninput=persist);
+(async()=>{
+  try{
+    const v=await idb('readonly',o=>o.get('data'));
+    if(v){
+      $('metaStore').value=v.store;$('metaManager').value=v.manager;
+      if(v.reps.length){S.reps=v.reps;$('res').classList.remove('hid');
+        const d=S.reps.map(r=>r.date).filter(Boolean).sort();$('from').value=d[0]||'';$('to').value=d[d.length-1]||'';render()}
+    }
+    ready=true;
+  }catch(e){log('⚠ Saved data is unavailable in this browser.')}
+})();
 </script>
 </body>
 </html>
